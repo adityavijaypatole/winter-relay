@@ -1,89 +1,52 @@
-# WinterRelay — DynamoDB Single-Table Data Model
+# WinterRelay — PostgreSQL Data Model
 
-**Table Name:** `WinterRelayTable`
-**Primary Key:** `PK` (String), `SK` (String)
-**Billing Mode:** `PAY_PER_REQUEST` (On-Demand)
-**TTL Attribute:** `ttl` (Epoch seconds — used only for cleanup, never for claim eligibility)
+## Tables
 
----
+### 1. `listings`
+- `id` (UUID, PK, default `gen_random_uuid()`)
+- `donor_id` (TEXT, NOT NULL)
+- `item_type` (TEXT, CHECK IN `'food'`, `'blanket'`, `'jacket'`)
+- `title` (TEXT, NOT NULL)
+- `qty_total` (INT, CHECK > 0)
+- `qty_available` (INT, CHECK >= 0)
+- `area` (TEXT, NOT NULL)
+- `address` (TEXT, NOT NULL — returned only to donor or assigned volunteer)
+- `cooked_at` (TIMESTAMPTZ, nullable for blankets/jackets)
+- `expires_at` (TIMESTAMPTZ, NOT NULL — far future e.g. `2099-01-01` for non-food)
+- `safety_confirmed` (BOOLEAN, NOT NULL DEFAULT false)
+- `status` (TEXT, DEFAULT `'OPEN'`)
+- `created_at` (TIMESTAMPTZ, DEFAULT NOW())
 
-## Entities
+### 2. `needs`
+- `id` (UUID, PK, default `gen_random_uuid()`)
+- `shelter_id` (TEXT, NOT NULL)
+- `shelter_name` (TEXT, NOT NULL)
+- `item_type` (TEXT, CHECK IN `'food'`, `'blanket'`, `'jacket'`)
+- `qty_wanted` (INT, CHECK > 0)
+- `qty_remaining` (INT, CHECK >= 0)
+- `area` (TEXT, NOT NULL)
+- `address` (TEXT, NOT NULL)
+- `version` (INT, DEFAULT 1)
+- `status` (TEXT, DEFAULT `'OPEN'`)
+- `created_at` (TIMESTAMPTZ, DEFAULT NOW())
 
-### 1. Listing (`LISTING#<listingId>`)
-Represents surplus food, blankets, or jackets posted by a donor.
-- `PK`: `LISTING#<listingId>`
-- `SK`: `META`
-- `entityType`: `LISTING`
-- `listingId`: UUID string
-- `donorId`: Cognito `sub`
-- `itemType`: `food` | `blanket` | `jacket`
-- `title`: string (e.g., "Veg Biryani Trays")
-- `qtyTotal`: Number
-- `qtyAvailable`: Number
-- `area`: string (e.g., "Kothrud", "Hinjewadi")
-- `address`: string (returned **only** to the donor or a volunteer with an active claim)
-- `cookedAt`: ISO 8601 string (food only)
-- `expiresAt`: Epoch seconds (for blankets/jackets, set far future e.g. `2099-01-01` so one claim condition covers everything)
-- `safetyConfirmed`: Boolean (donor confirmation of proper storage)
-- `status`: `OPEN` | `CLAIMED` | `EXPIRED` | `CLOSED`
-- `createdAt`: ISO 8601 string
-- **GSI1 (Open Listings):** `GSI1PK` = `LISTINGS#OPEN`, `GSI1SK` = `<expiresAt>#<listingId>`
-
-### 2. Need (`NEED#<needId>`)
-Represents an item request posted by a shelter coordinator.
-- `PK`: `NEED#<needId>`
-- `SK`: `META`
-- `entityType`: `NEED`
-- `needId`: UUID string
-- `shelterId`: Cognito `sub`
-- `shelterName`: string
-- `itemType`: `food` | `blanket` | `jacket`
-- `qtyWanted`: Number
-- `qtyRemaining`: Number (unclaimed portion of the need)
-- `area`: string
-- `address`: string (returned **only** to the shelter or a volunteer with an active claim)
-- `version`: Number (incremented on updates)
-- `status`: `OPEN` | `CLOSED`
-- `createdAt`: ISO 8601 string
-- **GSI1 (Open Needs):** `GSI1PK` = `NEEDS#OPEN#<itemType>`, `GSI1SK` = `<area>#<needId>`
-
-### 3. Claim (`CLAIM#<requestId>`)
-Created via `TransactWriteItems` when a volunteer claims stock for a need. Using the client-generated `requestId` as `claimId` guarantees idempotency.
-- `PK`: `CLAIM#<requestId>`
-- `SK`: `META`
-- `entityType`: `CLAIM`
-- `claimId`: string (client `requestId` UUID)
-- `listingId`: string
-- `needId`: string
-- `volunteerId`: Cognito `sub`
-- `donorId`: string
-- `shelterId`: string
-- `itemType`: `food` | `blanket` | `jacket`
-- `quantity`: Number
-- `status`: `claimed` | `picked_up` | `delivered` | `cancelled` | `redirect_needed`
-- `createdAt`: ISO 8601 string
-- `updatedAt`: ISO 8601 string
-- **GSI2 (Claims by Need):** `GSI2PK` = `NEED#<needId>`, `GSI2SK` = `CLAIM#<createdAt>#<claimId>`
-- **GSI3 (Claims by Volunteer):** `GSI3PK` = `VOLUNTEER#<volunteerId>`, `GSI3SK` = `CLAIM#<createdAt>#<claimId>`
-
----
-
-## Global Secondary Indexes (GSIs)
-
-| Index | Partition Key | Sort Key | Access Pattern |
-| :--- | :--- | :--- | :--- |
-| **GSI1** | `GSI1PK` (S) | `GSI1SK` (S) | Fetch all open listings sorted by earliest expiry (`LISTINGS#OPEN`) & find open needs by item/area (`NEEDS#OPEN#<itemType>`). |
-| **GSI2** | `GSI2PK` (S) | `GSI2SK` (S) | Fetch all claims for a specific shelter need (newest first for redirect flagging). |
-| **GSI3** | `GSI3PK` (S) | `GSI3SK` (S) | Fetch all claims assigned to a specific volunteer. |
-
----
+### 3. `claims`
+- `id` (UUID, PK — client-generated `request_id` for idempotency)
+- `listing_id` (UUID, FK -> `listings(id)`)
+- `need_id` (UUID, FK -> `needs(id)`)
+- `volunteer_id` (TEXT, NOT NULL)
+- `quantity` (INT, CHECK > 0)
+- `status` (TEXT, CHECK IN `'claimed'`, `'picked_up'`, `'delivered'`, `'cancelled'`, `'redirect_needed'`)
+- `created_at` (TIMESTAMPTZ, DEFAULT NOW())
+- `updated_at` (TIMESTAMPTZ, DEFAULT NOW())
 
 ## Atomic Claim Transaction (`POST /claims`)
-Single `TransactWriteItems` call:
-1. **Update Listing:** `SET qtyAvailable = qtyAvailable - :q`
-   - Condition: `qtyAvailable >= :q AND expiresAt > :now AND #status = :open`
-2. **Update Need:** `SET qtyRemaining = qtyRemaining - :q`
-   - Condition: `qtyRemaining >= :q AND #status = :open`
-3. **Put Claim:** `attribute_not_exists(PK)` (prevents duplicate retries)
-
-Any condition failure or conflict returns **HTTP 409 Conflict**.
+1. `BEGIN`
+2. Lock listing row: `SELECT * FROM listings WHERE id = $1 FOR UPDATE`
+3. Verify `qty_available >= q`, `status = 'OPEN'`, and `expires_at > NOW()`
+4. Lock need row: `SELECT * FROM needs WHERE id = $2 FOR UPDATE`
+5. Verify `qty_remaining >= q` and `status = 'OPEN'`
+6. `UPDATE listings SET qty_available = qty_available - $q WHERE id = $1`
+7. `UPDATE needs SET qty_remaining = qty_remaining - $q WHERE id = $2`
+8. `INSERT INTO claims (id, ...) VALUES ($request_id, ...)` (duplicate `id` fails PK constraint)
+9. `COMMIT` (any failure triggers `ROLLBACK` and returns **HTTP 409 Conflict**)
