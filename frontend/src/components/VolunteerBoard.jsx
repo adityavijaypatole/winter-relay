@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 
 function formatCountdown(expiresAt, now) {
   const diffMs = new Date(expiresAt).getTime() - now;
@@ -36,9 +37,12 @@ export default function VolunteerBoard({
   needs,
   claims,
   loading,
+  currentUser,
+  onSwitchDemoRole,
   onCreateClaim,
   onUpdateClaimStatus,
 }) {
+  const canClaim = !currentUser || currentUser.role === 'volunteer';
   const [now, setNow] = useState(() => Date.now());
   const [selectedListing, setSelectedListing] = useState(null);
   const [selectedNeedId, setSelectedNeedId] = useState('');
@@ -177,6 +181,23 @@ export default function VolunteerBoard({
         </div>
       </div>
 
+      {!canClaim && (
+        <div className="alert role-notice" role="status">
+          <span>
+            Signed in as <strong>{currentUser.role}</strong>. Claiming and delivery updates require a Volunteer account.
+          </span>
+          {onSwitchDemoRole && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onSwitchDemoRole('volunteer')}
+            >
+              Switch to Demo Volunteer
+            </button>
+          )}
+        </div>
+      )}
+
       {boardNotice && (
         <div className="alert alert-success" role="status">
           <span>{boardNotice}</span>
@@ -219,7 +240,12 @@ export default function VolunteerBoard({
                 ).length;
 
                 return (
-                  <article key={listing.id} className="card listing-card">
+                  <motion.article
+                    key={listing.id}
+                    className="card listing-card"
+                    whileHover={{ y: -2 }}
+                    transition={{ duration: 0.16 }}
+                  >
                     <div className="card-top">
                       <div>
                         <h3 className="card-title">{listing.title}</h3>
@@ -275,16 +301,18 @@ export default function VolunteerBoard({
                           ? `${matchingCount} matching shelter ${matchingCount === 1 ? 'need' : 'needs'}`
                           : `No open ${listing.item_type} shelter needs`}
                       </span>
-                      <button
+                      <motion.button
                         type="button"
                         className="btn btn-primary btn-sm"
-                        disabled={Boolean(countdown?.expired)}
+                        disabled={Boolean(countdown?.expired) || !canClaim}
+                        whileHover={{ scale: countdown?.expired || !canClaim ? 1 : 1.03 }}
+                        whileTap={{ scale: countdown?.expired || !canClaim ? 1 : 0.97 }}
                         onClick={() => openClaimModal(listing)}
                       >
                         Claim
-                      </button>
+                      </motion.button>
                     </div>
-                  </article>
+                  </motion.article>
                 );
               })}
             </div>
@@ -340,7 +368,7 @@ export default function VolunteerBoard({
                     </div>
 
                     <div className="action-row">
-                      {claim.status === 'claimed' && (
+                      {canClaim && claim.status === 'claimed' && (
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
@@ -350,15 +378,17 @@ export default function VolunteerBoard({
                           Mark Picked Up
                         </button>
                       )}
-                      <button
-                        type="button"
-                        className="btn btn-success btn-sm"
-                        disabled={isBusy}
-                        onClick={() => handleStatusAction(claim.id, 'delivered')}
-                      >
-                        Mark Delivered
-                      </button>
-                      {(claim.status === 'claimed' || claim.status === 'picked_up') && (
+                      {canClaim && (
+                        <button
+                          type="button"
+                          className="btn btn-success btn-sm"
+                          disabled={isBusy}
+                          onClick={() => handleStatusAction(claim.id, 'delivered')}
+                        >
+                          Mark Delivered
+                        </button>
+                      )}
+                      {canClaim && (claim.status === 'claimed' || claim.status === 'picked_up') && (
                         <button
                           type="button"
                           className="btn btn-danger-outline btn-sm"

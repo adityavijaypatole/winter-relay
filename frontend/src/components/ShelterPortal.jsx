@@ -1,6 +1,15 @@
 import { useId, useState } from 'react';
+import { motion } from 'motion/react';
 
-export default function ShelterPortal({ needs, loading, onCreateNeed, onCloseNeed }) {
+export default function ShelterPortal({
+  needs,
+  loading,
+  currentUser,
+  onSwitchDemoRole,
+  onCreateNeed,
+  onCloseNeed,
+}) {
+  const canManage = !currentUser || currentUser.role === 'shelter';
   const [shelterName, setShelterName] = useState('');
   const [itemType, setItemType] = useState('food');
   const [quantity, setQuantity] = useState('10');
@@ -81,6 +90,23 @@ export default function ShelterPortal({ needs, loading, onCreateNeed, onCloseNee
           </p>
         </div>
       </div>
+
+      {!canManage && (
+        <div className="alert role-notice" role="status">
+          <span>
+            Signed in as <strong>{currentUser.role}</strong>. Posting or closing shelter needs requires a Shelter account.
+          </span>
+          {onSwitchDemoRole && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onSwitchDemoRole('shelter')}
+            >
+              Switch to Demo Shelter
+            </button>
+          )}
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error" role="alert">
@@ -165,9 +191,15 @@ export default function ShelterPortal({ needs, loading, onCreateNeed, onCloseNee
             </div>
 
             <div>
-              <button type="submit" className="btn btn-primary" disabled={submitting}>
+              <motion.button
+                type="submit"
+                className="btn btn-primary"
+                disabled={submitting || !canManage}
+                whileHover={{ scale: submitting || !canManage ? 1 : 1.02 }}
+                whileTap={{ scale: submitting || !canManage ? 1 : 0.98 }}
+              >
                 {submitting ? 'Posting Need...' : 'Post Shelter Need'}
-              </button>
+              </motion.button>
             </div>
           </form>
         </section>
@@ -187,7 +219,12 @@ export default function ShelterPortal({ needs, loading, onCreateNeed, onCloseNee
           ) : (
             <div className="card-stack">
               {needs.map((need) => (
-                <article key={need.id} className="card listing-card">
+                <motion.article
+                  key={need.id}
+                  className="card listing-card"
+                  whileHover={{ y: -2 }}
+                  transition={{ duration: 0.16 }}
+                >
                   <div className="card-top">
                     <div>
                       <h3 className="card-title">{need.shelter_name}</h3>
@@ -223,13 +260,17 @@ export default function ShelterPortal({ needs, loading, onCreateNeed, onCloseNee
                     <button
                       type="button"
                       className="btn btn-danger-outline btn-sm"
-                      disabled={closingId === need.id}
+                      disabled={
+                        closingId === need.id ||
+                        !canManage ||
+                        (currentUser && need.shelter_id !== currentUser.id)
+                      }
                       onClick={() => handleCloseNeed(need)}
                     >
                       {closingId === need.id ? 'Closing...' : 'Close Need (Mid-Route)'}
                     </button>
                   </div>
-                </article>
+                </motion.article>
               ))}
             </div>
           )}

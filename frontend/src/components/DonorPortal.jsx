@@ -1,4 +1,5 @@
 import { useId, useState } from 'react';
+import { motion } from 'motion/react';
 
 function defaultDateTimeLocal(offsetHours) {
   const date = new Date(Date.now() + offsetHours * 3600 * 1000);
@@ -6,7 +7,8 @@ function defaultDateTimeLocal(offsetHours) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export default function DonorPortal({ onCreateListing }) {
+export default function DonorPortal({ currentUser, onSwitchDemoRole, onCreateListing }) {
+  const canPost = !currentUser || currentUser.role === 'donor';
   const [itemType, setItemType] = useState('food');
   const [title, setTitle] = useState('');
   const [quantity, setQuantity] = useState('10');
@@ -98,6 +100,23 @@ export default function DonorPortal({ onCreateListing }) {
           </p>
         </div>
       </div>
+
+      {!canPost && (
+        <div className="alert role-notice" role="status">
+          <span>
+            Signed in as <strong>{currentUser.role}</strong>. Posting donations requires a Donor account.
+          </span>
+          {onSwitchDemoRole && (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => onSwitchDemoRole('donor')}
+            >
+              Switch to Demo Donor
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="card" style={{ maxWidth: '640px' }}>
         {error && (
@@ -222,9 +241,15 @@ export default function DonorPortal({ onCreateListing }) {
           </label>
 
           <div>
-            <button type="submit" className="btn btn-primary" disabled={submitting}>
+            <motion.button
+              type="submit"
+              className="btn btn-primary"
+              disabled={submitting || !canPost}
+              whileHover={{ scale: submitting || !canPost ? 1 : 1.02 }}
+              whileTap={{ scale: submitting || !canPost ? 1 : 0.98 }}
+            >
               {submitting ? 'Posting Listing...' : 'Post Donation Listing'}
-            </button>
+            </motion.button>
           </div>
         </form>
       </div>

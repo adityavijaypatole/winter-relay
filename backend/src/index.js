@@ -2,6 +2,8 @@ import express from 'express';
 import cors from 'cors';
 import 'dotenv/config';
 import { pool } from './db.js';
+import authRouter from './routes/auth.js';
+import { getJwtSecret, requireAuth, requireRole } from './middleware/auth.js';
 
 const app = express();
 app.use(cors());
@@ -16,7 +18,9 @@ app.get('/health', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
-app.post('/listings', async (req, res) => {
+app.use('/auth', authRouter);
+
+app.post('/listings', requireAuth, requireRole('donor'), async (req, res) => {
   try {
     const {
       itemType,
@@ -27,8 +31,8 @@ app.post('/listings', async (req, res) => {
       cookedAt,
       expiresAt,
       safetyConfirmed,
-      donorId = 'demo-donor',
     } = req.body;
+    const donorId = req.user.id;
 
     if (!ALLOWED_TYPES.has(itemType)) {
       return res.status(400).json({ error: 'itemType must be food, blanket, or jacket' });
@@ -87,7 +91,7 @@ app.get('/listings', async (_req, res) => {
   }
 });
 
-app.post('/needs', async (req, res) => {
+app.post('/needs', requireAuth, requireRole('shelter'), async (req, res) => {
   try {
     const {
       shelterName,
@@ -95,8 +99,8 @@ app.post('/needs', async (req, res) => {
       quantity,
       area,
       address,
-      shelterId = 'demo-shelter',
     } = req.body;
+    const shelterId = req.user.id;
 
     if (!ALLOWED_TYPES.has(itemType)) {
       return res.status(400).json({ error: 'itemType must be food, blanket, or jacket' });
@@ -138,14 +142,14 @@ app.get('/needs', async (_req, res) => {
   }
 });
 
-app.post('/claims', async (req, res) => {
+app.post('/claims', requireAuth, requireRole('volunteer'), async (req, res) => {
   const {
     requestId,
     listingId,
     needId,
     quantity,
-    volunteerId = 'demo-volunteer',
   } = req.body;
+  const volunteerId = req.user.id;
 
   if (!requestId || !listingId || !needId) {
     return res.status(400).json({ error: 'requestId, listingId, and needId are required' });
@@ -186,6 +190,10 @@ app.post('/claims', async (req, res) => {
     if (!need) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Need not found' });
+    }
+    if (need.shelter_id !== req.user.id) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'You can only update your own shelter needs' });
     }
     if (need.status !== 'OPEN') {
       await client.query('ROLLBACK');
@@ -245,15 +253,24 @@ app.post('/claims', async (req, res) => {
   }
 });
 
-app.get('/claims', async (_req, res) => {
+app.get('/claims', requireAuth, async (req, res) => {
   try {
+    let whereClause = 'c.volunteer_id = $1';
+    if (req.user.role === 'donor') {
+      whereClause = 'l.donor_id = $1';
+    } else if (req.user.role === 'shelter') {
+      whereClause = 'n.shelter_id = $1';
+    }
+
     const { rows } = await pool.query(
       `SELECT c.*, l.title AS listing_title, l.item_type, l.address AS pickup_address,
               n.shelter_name, n.address AS dropoff_address
        FROM claims c
        JOIN listings l ON c.listing_id = l.id
        JOIN needs n ON c.need_id = n.id
-       ORDER BY c.created_at DESC`
+       WHERE ${whereClause}
+       ORDER BY c.created_at DESC`,
+      [req.user.id]
     );
     res.json({ claims: rows });
   } catch (err) {
@@ -262,7 +279,7 @@ app.get('/claims', async (_req, res) => {
   }
 });
 
-app.patch('/claims/:id', async (req, res) => {
+app.patch('/claims/:id', requireAuth, requireRole('volunteer'), async (req, res) => {
   const { id } = req.params;
   const { status } = req.body || {};
 
@@ -279,13 +296,17 @@ app.patch('/claims/:id', async (req, res) => {
     if (status === 'cancelled') {
       // Look up listing_id and need_id first so locks follow listings -> needs -> claims
       const refRes = await client.query(
-        'SELECT listing_id, need_id FROM claims WHERE id = $1',
+        'SELECT listing_id, need_id, volunteer_id FROM claims WHERE id = $1',
         [id]
       );
       const ref = refRes.rows[0];
       if (!ref) {
         await client.query('ROLLBACK');
         return res.status(404).json({ error: 'Claim not found' });
+      }
+      if (ref.volunteer_id !== req.user.id) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'You can only update your own claims' });
       }
 
       await client.query('SELECT id FROM listings WHERE id = $1 FOR UPDATE', [ref.listing_id]);
@@ -299,6 +320,10 @@ app.patch('/claims/:id', async (req, res) => {
       if (!claim) {
         await client.query('ROLLBACK');
         return res.status(404).json({ error: 'Claim not found' });
+      }
+      if (claim.volunteer_id !== req.user.id) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'You can only update your own claims' });
       }
       if (claim.status !== 'claimed' && claim.status !== 'picked_up') {
         await client.query('ROLLBACK');
@@ -348,6 +373,10 @@ app.patch('/claims/:id', async (req, res) => {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Claim not found' });
     }
+    if (claim.volunteer_id !== req.user.id) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'You can only update your own claims' });
+    }
     if (claim.status === 'cancelled') {
       await client.query('ROLLBACK');
       return res.status(409).json({ error: 'Cannot update a cancelled claim' });
@@ -379,7 +408,7 @@ app.patch('/claims/:id', async (req, res) => {
   }
 });
 
-app.patch('/needs/:id', async (req, res) => {
+app.patch('/needs/:id', requireAuth, requireRole('shelter'), async (req, res) => {
   const { id } = req.params;
   const body = req.body || {};
   const rawQtyRemaining =
@@ -410,6 +439,10 @@ app.patch('/needs/:id', async (req, res) => {
     if (!need) {
       await client.query('ROLLBACK');
       return res.status(404).json({ error: 'Need not found' });
+    }
+    if (need.shelter_id !== req.user.id) {
+      await client.query('ROLLBACK');
+      return res.status(403).json({ error: 'You can only update your own shelter needs' });
     }
 
     const nextQtyRemaining =
@@ -471,6 +504,9 @@ app.patch('/needs/:id', async (req, res) => {
     client.release();
   }
 });
+
+// Fail loudly at startup if JWT_SECRET is missing.
+getJwtSecret();
 
 const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
