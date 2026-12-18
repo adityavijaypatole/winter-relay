@@ -5,11 +5,11 @@ export default function ShelterPortal({
   needs,
   loading,
   currentUser,
-  onSwitchDemoRole,
   onCreateNeed,
   onCloseNeed,
 }) {
   const canManage = !currentUser || currentUser.role === 'shelter';
+  const showRoleNotice = Boolean(currentUser && !currentUser.is_demo && currentUser.role !== 'shelter');
   const [shelterName, setShelterName] = useState('');
   const [itemType, setItemType] = useState('food');
   const [quantity, setQuantity] = useState('10');
@@ -91,20 +91,11 @@ export default function ShelterPortal({
         </div>
       </div>
 
-      {!canManage && (
+      {showRoleNotice && (
         <div className="alert role-notice" role="status">
           <span>
             Signed in as <strong>{currentUser.role}</strong>. Posting or closing shelter needs requires a Shelter account.
           </span>
-          {onSwitchDemoRole && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => onSwitchDemoRole('shelter')}
-            >
-              Switch to Demo Shelter
-            </button>
-          )}
         </div>
       )}
 

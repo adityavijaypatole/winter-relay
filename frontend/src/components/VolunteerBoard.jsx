@@ -38,11 +38,11 @@ export default function VolunteerBoard({
   claims,
   loading,
   currentUser,
-  onSwitchDemoRole,
   onCreateClaim,
   onUpdateClaimStatus,
 }) {
   const canClaim = !currentUser || currentUser.role === 'volunteer';
+  const showRoleNotice = Boolean(currentUser && !currentUser.is_demo && currentUser.role !== 'volunteer');
   const [now, setNow] = useState(() => Date.now());
   const [selectedListing, setSelectedListing] = useState(null);
   const [selectedNeedId, setSelectedNeedId] = useState('');
@@ -181,20 +181,11 @@ export default function VolunteerBoard({
         </div>
       </div>
 
-      {!canClaim && (
+      {showRoleNotice && (
         <div className="alert role-notice" role="status">
           <span>
             Signed in as <strong>{currentUser.role}</strong>. Claiming and delivery updates require a Volunteer account.
           </span>
-          {onSwitchDemoRole && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => onSwitchDemoRole('volunteer')}
-            >
-              Switch to Demo Volunteer
-            </button>
-          )}
         </div>
       )}
 

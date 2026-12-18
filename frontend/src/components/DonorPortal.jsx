@@ -7,8 +7,9 @@ function defaultDateTimeLocal(offsetHours) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export default function DonorPortal({ currentUser, onSwitchDemoRole, onCreateListing }) {
+export default function DonorPortal({ currentUser, onCreateListing }) {
   const canPost = !currentUser || currentUser.role === 'donor';
+  const showRoleNotice = Boolean(currentUser && !currentUser.is_demo && currentUser.role !== 'donor');
   const [itemType, setItemType] = useState('food');
   const [title, setTitle] = useState('');
   const [quantity, setQuantity] = useState('10');
@@ -101,20 +102,11 @@ export default function DonorPortal({ currentUser, onSwitchDemoRole, onCreateLis
         </div>
       </div>
 
-      {!canPost && (
+      {showRoleNotice && (
         <div className="alert role-notice" role="status">
           <span>
             Signed in as <strong>{currentUser.role}</strong>. Posting donations requires a Donor account.
           </span>
-          {onSwitchDemoRole && (
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => onSwitchDemoRole('donor')}
-            >
-              Switch to Demo Donor
-            </button>
-          )}
         </div>
       )}
 

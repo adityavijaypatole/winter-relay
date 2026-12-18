@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import VolunteerBoard from './components/VolunteerBoard.jsx';
 import DonorPortal from './components/DonorPortal.jsx';
@@ -12,9 +12,9 @@ import './App.css';
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
 
 const VIEWS = [
-  { id: 'volunteer', label: 'Volunteer Board' },
-  { id: 'donor', label: 'Donor Portal' },
-  { id: 'shelter', label: 'Shelter Portal' },
+  { id: 'volunteer', role: 'volunteer', label: 'Volunteer Board' },
+  { id: 'donor', role: 'donor', label: 'Donor Portal' },
+  { id: 'shelter', role: 'shelter', label: 'Shelter Portal' },
 ];
 
 function roleToView(role) {
@@ -27,7 +27,9 @@ export default function App() {
   const [authToken, setAuthToken] = useState(() => getStoredAuth().token);
   const [currentUser, setCurrentUser] = useState(() => getStoredAuth().user);
   const [authChecking, setAuthChecking] = useState(() => Boolean(getStoredAuth().token));
-  const [switchingRole, setSwitchingRole] = useState(false);
+  const [switchingTab, setSwitchingTab] = useState(null);
+  const switchRequestRef = useRef(0);
+  const skipNextTokenFetchRef = useRef(null);
 
   const [activeView, setActiveView] = useState(() => {
     const storedUser = getStoredAuth().user;
@@ -131,9 +133,13 @@ export default function App() {
 
   // Load public listings/needs immediately (and claims when authenticated)
   useEffect(() => {
-    let active = true;
     const tokenForFetch = authChecking ? null : authToken;
+    if (tokenForFetch && skipNextTokenFetchRef.current === tokenForFetch) {
+      skipNextTokenFetchRef.current = null;
+      return;
+    }
 
+    let active = true;
     fetchAllData(tokenForFetch)
       .then((data) => {
         if (!active) return;
@@ -186,22 +192,61 @@ export default function App() {
     return data.user;
   }
 
-  async function handleDemoLogin(role) {
-    setSwitchingRole(true);
+  async function handleDemoLogin(role = 'volunteer') {
+    const reqId = ++switchRequestRef.current;
+    const data = await apiRequest(`${API_URL}/auth/demo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role }),
+    });
+    if (reqId !== switchRequestRef.current) return null;
+    applyAuthSession(data.token, data.user);
+    return data.user;
+  }
+
+  async function handleSelectView(view) {
+    if (!currentUser?.is_demo || currentUser.role === view.role) {
+      setActiveView(view.id);
+      return;
+    }
+
+    const reqId = ++switchRequestRef.current;
+    setSwitchingTab(view.id);
+    setError('');
     try {
       const data = await apiRequest(`${API_URL}/auth/demo`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ role }),
+        body: JSON.stringify({ role: view.role }),
       });
-      applyAuthSession(data.token, data.user);
-      return data.user;
+      if (reqId !== switchRequestRef.current) return;
+
+      const boardData = await fetchAllData(data.token);
+      if (reqId !== switchRequestRef.current) return;
+
+      skipNextTokenFetchRef.current = data.token;
+      saveAuth(data.token, data.user);
+      setAuthToken(data.token);
+      setCurrentUser(data.user);
+      setListings(boardData.listings);
+      setNeeds(boardData.needs);
+      setClaims(boardData.claims);
+      setActiveView(view.id);
+    } catch (err) {
+      if (reqId === switchRequestRef.current) {
+        setError(err.message || `Failed to switch to ${view.label}.`);
+      }
     } finally {
-      setSwitchingRole(false);
+      if (reqId === switchRequestRef.current) {
+        setSwitchingTab(null);
+      }
     }
   }
 
   function handleSignOut() {
+    switchRequestRef.current += 1;
+    skipNextTokenFetchRef.current = null;
+    setSwitchingTab(null);
     clearAuth();
     setAuthToken(null);
     setCurrentUser(null);
@@ -351,13 +396,16 @@ export default function App() {
                   <nav className="nav-tabs" aria-label="Primary navigation">
                     {VIEWS.map((view) => {
                       const active = activeView === view.id;
+                      const isSwitchingThis = switchingTab === view.id;
                       return (
                         <button
                           key={view.id}
                           type="button"
-                          className={`nav-tab ${active ? 'is-active' : ''}`}
+                          className={`nav-tab ${active ? 'is-active' : ''} ${isSwitchingThis ? 'is-switching' : ''}`}
                           aria-current={active ? 'page' : undefined}
-                          onClick={() => setActiveView(view.id)}
+                          aria-busy={isSwitchingThis || undefined}
+                          disabled={isSwitchingThis}
+                          onClick={() => handleSelectView(view)}
                         >
                           {active && (
                             <motion.span
@@ -366,7 +414,12 @@ export default function App() {
                               transition={{ type: 'spring', stiffness: 430, damping: 34 }}
                             />
                           )}
-                          <span className="nav-tab-label">{view.label}</span>
+                          <span className="nav-tab-label">
+                            {isSwitchingThis && (
+                              <span className="btn-spinner nav-tab-spinner" aria-hidden="true" />
+                            )}
+                            <span>{view.label}</span>
+                          </span>
                         </button>
                       );
                     })}
@@ -385,26 +438,6 @@ export default function App() {
                         <span className="badge demo-pill">Demo</span>
                       )}
                     </div>
-
-                    <label className="role-switcher" aria-label="Switch Demo Role">
-                      <span className="sr-only">Switch Demo Role</span>
-                      <select
-                        value=""
-                        disabled={switchingRole}
-                        onChange={(e) => {
-                          if (e.target.value) {
-                            handleDemoLogin(e.target.value).catch((err) => setError(err.message));
-                          }
-                        }}
-                      >
-                        <option value="">
-                          {switchingRole ? 'Switching...' : 'Switch Demo'}
-                        </option>
-                        <option value="volunteer">Demo Volunteer</option>
-                        <option value="donor">Demo Donor</option>
-                        <option value="shelter">Demo Shelter</option>
-                      </select>
-                    </label>
 
                     <button
                       type="button"
@@ -455,7 +488,6 @@ export default function App() {
                         claims={claims}
                         loading={loading}
                         currentUser={currentUser}
-                        onSwitchDemoRole={handleDemoLogin}
                         onCreateClaim={handleCreateClaim}
                         onUpdateClaimStatus={handleUpdateClaimStatus}
                       />
@@ -472,7 +504,6 @@ export default function App() {
                     >
                       <DonorPortal
                         currentUser={currentUser}
-                        onSwitchDemoRole={handleDemoLogin}
                         onCreateListing={handleCreateListing}
                       />
                     </motion.div>
@@ -490,7 +521,6 @@ export default function App() {
                         needs={needs}
                         loading={loading}
                         currentUser={currentUser}
-                        onSwitchDemoRole={handleDemoLogin}
                         onCreateNeed={handleCreateNeed}
                         onCloseNeed={handleCloseNeed}
                       />

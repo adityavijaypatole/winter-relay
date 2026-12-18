@@ -8,12 +8,6 @@ const ROLE_OPTIONS = [
   { id: 'shelter', label: 'Shelter', hint: 'Manage urgent needs' },
 ];
 
-const DEMO_OPTIONS = [
-  { role: 'volunteer', label: 'Demo Volunteer', tone: 'primary' },
-  { role: 'donor', label: 'Demo Donor', tone: 'teal' },
-  { role: 'shelter', label: 'Demo Shelter', tone: 'ice' },
-];
-
 export default function AuthPage({
   publicStats,
   onLogin,
@@ -31,7 +25,7 @@ export default function AuthPage({
   const [error, setError] = useState('');
   const [shakeKey, setShakeKey] = useState(0);
   const [submitting, setSubmitting] = useState(false);
-  const [demoLoadingRole, setDemoLoadingRole] = useState(null);
+  const [demoLoading, setDemoLoading] = useState(false);
 
   const nameId = useId();
   const orgId = useId();
@@ -96,19 +90,19 @@ export default function AuthPage({
     }
   }
 
-  async function handleDemoClick(demoRole) {
+  async function handleDemoClick() {
     setError('');
-    setDemoLoadingRole(demoRole);
+    setDemoLoading(true);
     try {
-      await onDemoLogin(demoRole);
+      await onDemoLogin('volunteer');
     } catch (err) {
-      triggerError(err.message || `Failed to start demo ${demoRole} session.`);
+      triggerError(err.message || 'Failed to start demo session.');
     } finally {
-      setDemoLoadingRole(null);
+      setDemoLoading(false);
     }
   }
 
-  const isBusy = submitting || Boolean(demoLoadingRole);
+  const isBusy = submitting || demoLoading;
 
   return (
     <div className="auth-layout">
@@ -365,40 +359,31 @@ export default function AuthPage({
         {/* Instant Demo Section */}
         <div className="demo-section">
           <div className="demo-divider">
-            <span>Try Instant Demo</span>
+            <span>or</span>
           </div>
+          <motion.button
+            type="button"
+            className="btn btn-success demo-try-btn"
+            disabled={isBusy}
+            onClick={handleDemoClick}
+            whileHover={{ scale: isBusy ? 1 : 1.015, y: isBusy ? 0 : -1 }}
+            whileTap={{ scale: isBusy ? 1 : 0.985 }}
+          >
+            {demoLoading ? (
+              <>
+                <span className="btn-spinner" aria-hidden="true" />
+                <span>Entering Demo...</span>
+              </>
+            ) : (
+              <>
+                <SnowflakeCrest size={18} />
+                <span>Try Demo</span>
+              </>
+            )}
+          </motion.button>
           <p className="demo-caption">
-            Explore any portal in one click — no password needed.
+            Instant access to Volunteer, Donor &amp; Shelter portals
           </p>
-          <div className="demo-btn-grid">
-            {DEMO_OPTIONS.map((opt) => {
-              const loadingThis = demoLoadingRole === opt.role;
-              const cls =
-                opt.tone === 'primary'
-                  ? 'btn btn-primary btn-sm'
-                  : opt.tone === 'teal'
-                    ? 'btn btn-success btn-sm'
-                    : 'btn btn-secondary btn-sm';
-              return (
-                <motion.button
-                  key={opt.role}
-                  type="button"
-                  className={`${cls} demo-role-btn`}
-                  disabled={isBusy}
-                  onClick={() => handleDemoClick(opt.role)}
-                  whileHover={{ y: isBusy ? 0 : -2 }}
-                  whileTap={{ scale: isBusy ? 1 : 0.97 }}
-                >
-                  {loadingThis ? (
-                    <span className="btn-spinner" aria-hidden="true" />
-                  ) : (
-                    <RoleIcon role={opt.role} size={15} />
-                  )}
-                  <span>{loadingThis ? 'Entering...' : opt.label}</span>
-                </motion.button>
-              );
-            })}
-          </div>
         </div>
       </motion.section>
     </div>
