@@ -8,6 +8,8 @@ app.use(cors());
 app.use(express.json());
 
 const ALLOWED_TYPES = new Set(['food', 'blanket', 'jacket']);
+const ALLOWED_CLAIM_STATUSES = new Set(['picked_up', 'delivered', 'cancelled', 'redirect_needed']);
+const ALLOWED_NEED_STATUSES = new Set(['OPEN', 'CLOSED']);
 const FAR_FUTURE_ISO = '2099-01-01T00:00:00.000Z';
 
 app.get('/health', (_req, res) => {
@@ -257,6 +259,216 @@ app.get('/claims', async (_req, res) => {
   } catch (err) {
     console.error('GET /claims error:', err);
     res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+app.patch('/claims/:id', async (req, res) => {
+  const { id } = req.params;
+  const { status } = req.body || {};
+
+  if (!ALLOWED_CLAIM_STATUSES.has(status)) {
+    return res.status(400).json({
+      error: 'status must be picked_up, delivered, cancelled, or redirect_needed',
+    });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    if (status === 'cancelled') {
+      // Look up listing_id and need_id first so locks follow listings -> needs -> claims
+      const refRes = await client.query(
+        'SELECT listing_id, need_id FROM claims WHERE id = $1',
+        [id]
+      );
+      const ref = refRes.rows[0];
+      if (!ref) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Claim not found' });
+      }
+
+      await client.query('SELECT id FROM listings WHERE id = $1 FOR UPDATE', [ref.listing_id]);
+      await client.query('SELECT id FROM needs WHERE id = $1 FOR UPDATE', [ref.need_id]);
+
+      const claimRes = await client.query(
+        'SELECT * FROM claims WHERE id = $1 FOR UPDATE',
+        [id]
+      );
+      const claim = claimRes.rows[0];
+      if (!claim) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ error: 'Claim not found' });
+      }
+      if (claim.status !== 'claimed' && claim.status !== 'picked_up') {
+        await client.query('ROLLBACK');
+        return res.status(409).json({
+          error: `Cannot cancel claim with status '${claim.status}'`,
+        });
+      }
+
+      const updatedClaimRes = await client.query(
+        `UPDATE claims
+         SET status = 'cancelled', updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id]
+      );
+
+      await client.query(
+        `UPDATE listings
+         SET qty_available = qty_available + $1,
+             status = CASE
+               WHEN expires_at > NOW() AND status IN ('OPEN', 'CLAIMED') THEN 'OPEN'
+               WHEN expires_at <= NOW() AND status != 'CLOSED' THEN 'EXPIRED'
+               ELSE status
+             END
+         WHERE id = $2`,
+        [claim.quantity, claim.listing_id]
+      );
+
+      await client.query(
+        `UPDATE needs
+         SET qty_remaining = qty_remaining + $1,
+             status = 'OPEN'
+         WHERE id = $2`,
+        [claim.quantity, claim.need_id]
+      );
+
+      await client.query('COMMIT');
+      return res.json(updatedClaimRes.rows[0]);
+    }
+
+    const claimRes = await client.query(
+      'SELECT * FROM claims WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    const claim = claimRes.rows[0];
+    if (!claim) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Claim not found' });
+    }
+    if (claim.status === 'cancelled') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Cannot update a cancelled claim' });
+    }
+    if (claim.status === 'delivered' && status !== 'delivered') {
+      await client.query('ROLLBACK');
+      return res.status(409).json({ error: 'Cannot update a delivered claim' });
+    }
+
+    const updatedClaimRes = await client.query(
+      `UPDATE claims
+       SET status = $1, updated_at = NOW()
+       WHERE id = $2
+       RETURNING *`,
+      [status, id]
+    );
+
+    await client.query('COMMIT');
+    return res.json(updatedClaimRes.rows[0]);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.code === '22P02') {
+      return res.status(400).json({ error: 'Invalid claim ID format' });
+    }
+    console.error('PATCH /claims/:id error:', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    client.release();
+  }
+});
+
+app.patch('/needs/:id', async (req, res) => {
+  const { id } = req.params;
+  const body = req.body || {};
+  const rawQtyRemaining =
+    body.qty_remaining !== undefined ? body.qty_remaining : body.qtyRemaining;
+  const { status } = body;
+
+  if (rawQtyRemaining === undefined && status === undefined) {
+    return res.status(400).json({
+      error: 'At least one of qty_remaining or status must be provided',
+    });
+  }
+  if (rawQtyRemaining !== undefined && (!Number.isInteger(rawQtyRemaining) || rawQtyRemaining < 0)) {
+    return res.status(400).json({ error: 'qty_remaining must be an integer >= 0' });
+  }
+  if (status !== undefined && !ALLOWED_NEED_STATUSES.has(status)) {
+    return res.status(400).json({ error: 'status must be OPEN or CLOSED' });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+
+    const needRes = await client.query(
+      'SELECT * FROM needs WHERE id = $1 FOR UPDATE',
+      [id]
+    );
+    const need = needRes.rows[0];
+    if (!need) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ error: 'Need not found' });
+    }
+
+    const nextQtyRemaining =
+      rawQtyRemaining !== undefined ? rawQtyRemaining : need.qty_remaining;
+
+    if (status === 'OPEN' && nextQtyRemaining === 0) {
+      await client.query('ROLLBACK');
+      return res.status(400).json({ error: 'Cannot set status to OPEN when qty_remaining is 0' });
+    }
+
+    let nextStatus;
+    if (status !== undefined) {
+      nextStatus = status;
+    } else if (nextQtyRemaining === 0) {
+      nextStatus = 'CLOSED';
+    } else if (need.qty_remaining === 0 && nextQtyRemaining > 0) {
+      nextStatus = 'OPEN';
+    } else {
+      nextStatus = need.status;
+    }
+
+    const updatedNeedRes = await client.query(
+      `UPDATE needs
+       SET qty_remaining = $1,
+           status = $2,
+           version = version + 1
+       WHERE id = $3
+       RETURNING *`,
+      [nextQtyRemaining, nextStatus, id]
+    );
+
+    let redirectedClaims = [];
+    if (nextStatus === 'CLOSED' || nextQtyRemaining === 0) {
+      const redirectRes = await client.query(
+        `UPDATE claims
+         SET status = 'redirect_needed',
+             updated_at = NOW()
+         WHERE need_id = $1
+           AND status IN ('claimed', 'picked_up')
+         RETURNING *`,
+        [id]
+      );
+      redirectedClaims = redirectRes.rows;
+    }
+
+    await client.query('COMMIT');
+    return res.json({
+      ...updatedNeedRes.rows[0],
+      redirectedClaims,
+    });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err.code === '22P02') {
+      return res.status(400).json({ error: 'Invalid need ID format' });
+    }
+    console.error('PATCH /needs/:id error:', err);
+    return res.status(500).json({ error: 'Internal server error' });
+  } finally {
+    client.release();
   }
 });
 
